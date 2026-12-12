@@ -1,0 +1,2 @@
+self.addEventListener('push',event=>{let data={};try{data=event.data.json()}catch{};event.waitUntil(self.registration.showNotification(data.title||'DEUDAS',{body:data.body||'Una deuda vence hoy.',tag:data.tag,icon:'/icon.svg',data:{url:'/'}}))});
+self.addEventListener('notificationclick',event=>{event.notification.close();event.waitUntil(self.clients.matchAll({type:'window',includeUncontrolled:true}).then(cs=>{const c=cs.find(c=>new URL(c.url).origin===self.location.origin);return c?c.focus():self.clients.openWindow('/')}))});

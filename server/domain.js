@@ -1,0 +1,17 @@
+import {randomUUID} from 'node:crypto';
+export const STATUS={pending:'Pendiente',processing:'En proceso',paid:'Pagada'};
+export function dayInLima(date=new Date()){return new Intl.DateTimeFormat('en-CA',{timeZone:'America/Lima',year:'numeric',month:'2-digit',day:'2-digit'}).format(date)}
+export function validDate(v){return typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v))&&new Date(v+'T00:00:00Z').toISOString().slice(0,10)===v}
+export function validMonth(v){return typeof v==='string'&&/^\d{4}-(0[1-9]|1[0-2])$/.test(v)}
+export function monthsEnding(day){const [y,m]=day.slice(0,7).split('-').map(Number);return Array.from({length:12},(_,i)=>new Date(Date.UTC(y,m-12+i,1)).toISOString().slice(0,7))}
+export function money(v){const s=String(v);if(!/^\d{1,8}(\.\d{1,2})?$/.test(s))throw new Error('Importe inválido');const [whole,decimal='']=s.split('.');const n=Number(whole)*100+Number(decimal.padEnd(2,'0'));if(n<=0||n>2147483647)throw new Error('Importe fuera de rango');return n}
+export async function createDebt(db,body){const description=String(body.description||'').trim(),supplier=String(body.supplier||'').trim(),kind=body.kind;
+ if(!description||description.length>150||!['general','supplier'].includes(kind)||!validDate(body.due_date)||supplier.length>100||kind==='supplier'&&!supplier)throw new Error('Completa los datos válidos de la deuda');
+ const id=randomUUID();await db.query('INSERT INTO debts(id,description,supplier,kind,amount_cents,due_date,created_at) VALUES($1,$2,$3,$4,$5,$6,$7)',[id,description,kind==='supplier'?supplier:'',kind,money(body.amount),body.due_date,new Date().toISOString()]);return id}
+export async function pending(db,day=dayInLima()){return (await db.query("SELECT * FROM debts WHERE status <> 'paid' AND substr(due_date,1,7) <= $1 ORDER BY due_date,id",[day.slice(0,7)])).rows}
+export async function report(db,month){if(!validMonth(month))throw new Error('Mes inválido');return (await db.query('SELECT * FROM debts WHERE substr(due_date,1,7)=$1 ORDER BY due_date,id',[month])).rows}
+export async function chart(db,day=dayInLima()){const months=monthsEnding(day);const rows=(await db.query('SELECT substr(due_date,1,7) AS month, SUM(amount_cents) AS total FROM debts WHERE substr(due_date,1,7) BETWEEN $1 AND $2 GROUP BY substr(due_date,1,7)',[months[0],months[11]])).rows;return months.map(month=>({month,total:Number(rows.find(r=>r.month===month)?.total||0)}))}
+export async function debtById(db,id){return (await db.query('SELECT * FROM debts WHERE id=$1',[id])).rows[0]}
+export async function claim(db,id,method){const attempt=randomUUID();const r=await db.query("UPDATE debts SET status='processing',attempt_id=$1,attempt_method=$2 WHERE id=$3 AND status='pending'",[attempt,method,id]);if(!r.count)throw new Error('La deuda ya está pagada o tiene una operación activa');return attempt}
+export async function release(db,id,attempt){await db.query("UPDATE debts SET status='pending',attempt_id=NULL,attempt_method=NULL,provider_order=NULL,checkout_url=NULL WHERE id=$1 AND attempt_id=$2 AND status='processing'",[id,attempt])}
+export async function settle(db,id,attempt,method,ref,voucher=null){const r=await db.query("UPDATE debts SET status='paid',paid_at=$1,payment_method=$2,payment_ref=$3,voucher_path=$4,checkout_url=NULL WHERE id=$5 AND attempt_id=$6 AND status='processing'",[new Date().toISOString(),method,ref,voucher,id,attempt]);if(!r.count)throw new Error('La operación ya no está activa');}
