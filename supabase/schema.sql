@@ -1,20 +1,51 @@
--- Ejecutar en un proyecto exclusivo DEUDAS. No borra datos.
-create table if not exists debts (
- id text primary key, description text not null, supplier text not null default '',
- kind text not null check (kind in ('general','supplier')), amount_cents integer not null check(amount_cents > 0),
- due_date text not null, status text not null default 'pending' check(status in ('pending','processing','paid')),
- paid_at text, payment_method text, payment_ref text unique, voucher_path text,
- attempt_id text, provider_order text, checkout_url text, attempt_method text, created_at text not null
+-- Tablas del final. El filtro por cartera separa las filas de versiones anteriores.
+CREATE TABLE IF NOT EXISTS creditors (
+  id text PRIMARY KEY,
+  name text NOT NULL,
+  category text NOT NULL DEFAULT 'supplier',
+  portfolio text NOT NULL DEFAULT 'final',
+  stripe_destination text NOT NULL DEFAULT '',
+  created_at text NOT NULL
 );
-create index if not exists debts_status_date on debts(status,due_date);
-create table if not exists methods (
- supplier text not null, method text not null check(method in ('card','wallet')),
- enabled integer not null check(enabled in (0,1)), primary key(supplier,method)
+
+CREATE TABLE IF NOT EXISTS debts (
+  id text PRIMARY KEY,
+  portfolio text NOT NULL DEFAULT 'final',
+  creditor_id text REFERENCES creditors(id),
+  creditor_name text NOT NULL,
+  category text NOT NULL,
+  description text NOT NULL DEFAULT '',
+  amount_cents integer NOT NULL CHECK (amount_cents > 0),
+  due_date text NOT NULL,
+  status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','processing','paid')),
+  paid_at text,
+  effective_paid_date text,
+  payment_method text CHECK (payment_method IN ('card','voucher')),
+  payment_ref text UNIQUE,
+  payment_receipt text,
+  attempt_id text,
+  voucher_path text,
+  voucher_name text,
+  created_at text NOT NULL
 );
-create table if not exists subscriptions (
- endpoint text primary key, payload text not null, owner text not null
+CREATE INDEX IF NOT EXISTS debts_portfolio_status_date ON debts(portfolio, status, due_date);
+CREATE INDEX IF NOT EXISTS debts_month_paid ON debts(portfolio, effective_paid_date);
+
+CREATE TABLE IF NOT EXISTS settings (
+  key text PRIMARY KEY,
+  value text NOT NULL,
+  updated_at text NOT NULL
 );
-create table if not exists notifications (
- debt_id text not null references debts(id), endpoint text not null, day text not null,
- primary key(debt_id,endpoint,day)
+
+CREATE TABLE IF NOT EXISTS subscriptions (
+  endpoint text PRIMARY KEY,
+  payload text NOT NULL,
+  owner text NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS notifications (
+  debt_id text NOT NULL REFERENCES debts(id),
+  endpoint text NOT NULL,
+  day text NOT NULL,
+  PRIMARY KEY(debt_id, endpoint, day)
 );

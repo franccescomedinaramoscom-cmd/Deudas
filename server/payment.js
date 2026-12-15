@@ -1,41 +1,146 @@
-// Solo sandbox. Cada proveedor requiere credenciales/identificadores propios.
-import {claim,release,settle,debtById} from './domain.js';
-function cfg(env){try{return JSON.parse(env.PAYMENT_SUPPLIERS_JSON||'{}')}catch{throw new Error('Configuración de proveedores inválida')}}
-async function remote(url,options){const r=await fetch(url,{...options,signal:AbortSignal.timeout(20000)});const data=await r.json();if(!r.ok){const err=new Error('Pasarela rechazó la solicitud ('+r.status+')');err.definitive=r.status>=400&&r.status<500&&r.status!==429;throw err}return data}
-export function available(env,supplier,method){if(env.PAYMENT_MODE==='demo')return true;const s=cfg(env)[supplier];return method==='card'?Boolean(env.STRIPE_SECRET_KEY?.startsWith('sk_test_')&&s?.stripeCustomer&&s?.stripePaymentMethod&&s?.stripeDestination):Boolean(s?.mercadoPagoToken?.startsWith('TEST-')&&env.APP_URL)}
-export async function configure(db,env,supplier,method,enabled){if(typeof supplier!=='string'||!supplier.trim()||supplier.length>100||!['card','wallet'].includes(method)||typeof enabled!=='boolean')throw new Error('Configuración inválida');if(enabled&&!available(env,supplier,method))throw new Error('Faltan credenciales sandbox del proveedor');await db.query('INSERT INTO methods(supplier,method,enabled) VALUES($1,$2,$3) ON CONFLICT(supplier,method) DO UPDATE SET enabled=excluded.enabled',[supplier,method,enabled?1:0])}
-export async function startPayment(db,env,id,method,demoResult='approved'){
- const d=await debtById(db,id);if(!d||d.kind!=='supplier'||!['card','wallet'].includes(method))throw new Error('Pago directo exclusivo para proveedores');
- const m=(await db.query('SELECT enabled FROM methods WHERE supplier=$1 AND method=$2',[d.supplier,method])).rows[0];if(!m?.enabled||!available(env,d.supplier,method))throw new Error('Método no configurado por el administrador');
- const attempt=await claim(db,id,method);const demo=env.PAYMENT_MODE==='demo';
- if(demo){if(demoResult==='rejected'){await release(db,id,attempt);return {status:'rejected',mode:'demo'}}await settle(db,id,attempt,method,'DEMO-'+attempt);return {status:'paid',mode:'demo'}}
- const s=cfg(env)[d.supplier];
- try{
- if(method==='card'){
-  const body=new URLSearchParams({amount:String(d.amount_cents),currency:'pen',customer:s.stripeCustomer,payment_method:s.stripePaymentMethod,confirm:'true',off_session:'true','transfer_data[destination]':s.stripeDestination,'metadata[debt_id]':id,'metadata[attempt_id]':attempt});
-  const p=await remote('https://api.stripe.com/v1/payment_intents',{method:'POST',headers:{Authorization:'Bearer '+env.STRIPE_SECRET_KEY,'Content-Type':'application/x-www-form-urlencoded','Idempotency-Key':attempt},body});
-  await db.query('UPDATE debts SET provider_order=$1 WHERE id=$2 AND attempt_id=$3',[p.id,id,attempt]);
-  if(p.status==='succeeded'&&p.livemode===false&&p.amount_received===d.amount_cents&&p.currency==='pen'){await settle(db,id,attempt,'card','stripe:'+p.id);return {status:'paid',mode:'sandbox'}}
-  if(['requires_payment_method','canceled'].includes(p.status)){await release(db,id,attempt);return {status:'rejected',mode:'sandbox'}}
-  return {status:'processing',message:'Pago requiere conciliación; no se ha marcado como pagado.'};
- }
- const base=env.APP_URL.replace(/\/$/,'');const p=await remote('https://api.mercadopago.com/checkout/preferences',{method:'POST',headers:{Authorization:'Bearer '+s.mercadoPagoToken,'Content-Type':'application/json'},body:JSON.stringify({items:[{id,title:d.description,quantity:1,currency_id:'PEN',unit_price:d.amount_cents/100}],external_reference:attempt,back_urls:{success:base+'/?pago='+id,failure:base+'/?pago='+id,pending:base+'/?pago='+id},auto_return:'approved',payment_methods:{excluded_payment_types:[{id:'ticket'},{id:'bank_transfer'},{id:'credit_card'},{id:'debit_card'},{id:'prepaid_card'}],installments:1}})});
- if(!p.sandbox_init_point||!p.id)throw new Error('Pasarela no devolvió enlace de prueba');await db.query('UPDATE debts SET provider_order=$1,checkout_url=$2 WHERE id=$3 AND attempt_id=$4',[String(p.id),p.sandbox_init_point,id,attempt]);return {status:'processing',checkout:p.sandbox_init_point,mode:'sandbox'};
- }catch(e){if(e.definitive)await release(db,id,attempt);throw new Error(e.message+'; revisa el estado antes de reintentar.')}
+import { randomUUID } from 'node:crypto';
+import { dayInLima } from './domain.js';
+
+function fail(statusCode, message) {
+  throw Object.assign(new Error(message), { statusCode });
 }
-export async function reconcile(db,env,id,paymentId){
- const d=await debtById(db,id);if(!d||d.status!=='processing'||!d.attempt_id)throw new Error('Sin pago activo');
- const s=cfg(env)[d.supplier];if(!s||!available(env,d.supplier,d.attempt_method))throw new Error('Falta configuración sandbox');
- if(d.attempt_method==='card'){
- if(!d.provider_order)throw new Error('Resultado incierto: revisar en Stripe por metadata attempt_id antes de repetir');
- const p=await remote('https://api.stripe.com/v1/payment_intents/'+encodeURIComponent(d.provider_order),{headers:{Authorization:'Bearer '+env.STRIPE_SECRET_KEY}});
- if(p.status==='succeeded'&&p.livemode===false&&p.amount_received===d.amount_cents&&p.currency==='pen'&&p.metadata?.attempt_id===d.attempt_id){await settle(db,id,d.attempt_id,'card','stripe:'+p.id);return {status:'paid'}}
- if(['canceled','requires_payment_method'].includes(p.status)){await release(db,id,d.attempt_id);return {status:'rejected'}}return {status:'processing'};
- }
- if(!/^\d+$/.test(String(paymentId)))throw new Error('Ingresa el identificador de pago de Mercado Pago');
- const p=await remote('https://api.mercadopago.com/v1/payments/'+encodeURIComponent(paymentId),{headers:{Authorization:'Bearer '+s.mercadoPagoToken}});
- if(p.external_reference!==d.attempt_id||Math.round(Number(p.transaction_amount)*100)!==d.amount_cents||p.currency_id!=='PEN'||p.live_mode!==false||!['account_money','digital_wallet'].includes(p.payment_type_id))throw new Error('El pago no coincide con la deuda o billetera de prueba');
- if(p.status==='approved'){await settle(db,id,d.attempt_id,'wallet','mp:'+p.id);return {status:'paid'}}
- // Una preferencia de checkout puede admitir otro intento: no se libera automáticamente.
- return {status:'processing',message:'Pago no aprobado. La deuda continúa sin pagar.'};
+
+export function resolvePaymentMode(env = process.env) {
+  const mode = env.PAYMENT_MODE || 'simulated';
+  if (!['simulated', 'sandbox'].includes(mode)) fail(503, 'Elige simulated o sandbox para las pruebas.');
+  return mode;
+}
+
+async function stripe(env, path, params, key) {
+  if (!env.STRIPE_SECRET_KEY?.startsWith('sk_test_')) fail(503, 'Falta una clave de prueba de Stripe.');
+  const headers = { Authorization: 'Bearer ' + env.STRIPE_SECRET_KEY };
+  if (key) headers['Idempotency-Key'] = key;
+  let response, data;
+  try {
+    response = await fetch('https://api.stripe.com/v1/' + path, {
+      method: params ? 'POST' : 'GET', headers,
+      body: params ? new URLSearchParams(params) : undefined,
+      signal: AbortSignal.timeout(15000)
+    });
+    data = await response.json();
+  } catch {
+    fail(503, 'Stripe no respondió. Vuelve a intentar la misma operación.');
+  }
+  if (response.ok) return data;
+  if (response.status === 402 && data?.error?.payment_intent) return data.error.payment_intent;
+  fail(502, 'Stripe no pudo completar la operación de prueba. Revisa la configuración.');
+}
+
+async function readCard(db) {
+  const result = await db.query("SELECT value FROM settings WHERE key='final_card'");
+  return result.count ? JSON.parse(result.rows[0].value) : null;
+}
+
+export async function getCard(db) {
+  const card = await readCard(db);
+  if (!card) return null;
+  const { brand, last4, gateway_mode } = card;
+  return { brand, last4, gateway_mode };
+}
+
+export async function saveCard(db, env = process.env) {
+  const existing = 'Gerencia ya configuró la tarjeta.';
+  if (await readCard(db)) fail(409, existing);
+  const mode = resolvePaymentMode(env);
+  let card = { brand: 'Visa', last4: '4242', gateway_mode: mode };
+  if (mode === 'sandbox') {
+    const { STRIPE_CUSTOMER_ID: customer, STRIPE_PAYMENT_METHOD_ID: method } = env;
+    if (!customer?.startsWith('cus_') || !method?.startsWith('pm_')) {
+      fail(503, 'Configura el cliente y la tarjeta de prueba en el servidor.');
+    }
+    const pm = await stripe(env, 'customers/' + encodeURIComponent(customer) + '/payment_methods/' + encodeURIComponent(method));
+    if (pm?.livemode !== false || pm.id !== method || pm.customer !== customer || !pm.card?.last4) {
+      fail(409, 'Stripe no pudo identificar la tarjeta de prueba del cliente.');
+    }
+    card = { brand: pm.card.brand, last4: pm.card.last4, gateway_mode: mode, customer, method };
+  }
+  const saved = await db.query(
+    "INSERT INTO settings(key, value, updated_at) VALUES('final_card',$1,$2) ON CONFLICT(key) DO NOTHING",
+    [JSON.stringify(card), new Date().toISOString()]
+  );
+  if (!saved.count) fail(409, existing);
+  return getCard(db);
+}
+
+const changed = 'Esta deuda ya se pagó o está en proceso.';
+const uncertain = 'Stripe aún no confirma este pago. Verifica la operación en unos instantes.';
+
+async function charge(db, env, debt, card) {
+  const destination = debt.stripe_destination || env.STRIPE_DESTINATION;
+  if (!destination?.startsWith('acct_')) fail(409, 'Falta la cuenta de prueba del proveedor en Stripe.');
+  const { id, amount_cents: amount, attempt_id: previous } = debt;
+  let intent;
+  if (debt.status === 'pending') {
+    // Primero se conserva la orden sin cobrar. Solo quien la reserve podrá confirmarla.
+    intent = await stripe(env, 'payment_intents', {
+      amount, currency: 'pen', customer: card.customer, payment_method: card.method,
+      'payment_method_types[]': 'card', 'metadata[debt_id]': id,
+      'transfer_data[destination]': destination, 'transfer_data[amount]': amount
+    }, 'deudas-create-' + id + '-' + (previous || 'first'));
+    if (!intent?.id?.startsWith('pi_') || intent.status !== 'requires_confirmation') fail(502, 'Stripe no creó la orden de prueba.');
+    const claim = await db.query(
+      `UPDATE debts SET status='processing', attempt_id=$1
+       WHERE id=$2 AND portfolio='final' AND status='pending' AND COALESCE(attempt_id,'')=$3`,
+      [intent.id, id, previous || '']
+    );
+    if (!claim.count) fail(409, changed);
+  } else {
+    // Ante un corte, recuperar la misma orden incluso si la respuesta original se perdió.
+    intent = await stripe(env, 'payment_intents/' + encodeURIComponent(previous) + '?expand[]=latest_charge');
+    if (intent?.id !== previous) fail(503, uncertain);
+  }
+  const order = intent.id;
+  function checkOrder(p) {
+    if (p?.id !== order || p.livemode !== false || p.metadata?.debt_id !== id || p.amount !== amount ||
+        p.currency !== 'pen' || p.customer !== card.customer || p.transfer_data?.destination !== destination ||
+        p.transfer_data.amount !== amount) fail(503, uncertain);
+  }
+  checkOrder(intent);
+  if (intent.status === 'requires_confirmation' && intent.payment_method === card.method) {
+    intent = await stripe(env, 'payment_intents/' + order + '/confirm',
+      { off_session: 'true', 'expand[]': 'latest_charge' }, 'deudas-confirm-' + order);
+    checkOrder(intent);
+  }
+  if (['requires_payment_method', 'canceled'].includes(intent.status)) {
+    await db.query("UPDATE debts SET status='pending' WHERE id=$1 AND status='processing' AND attempt_id=$2", [id, order]);
+    fail(402, 'Stripe rechazó el pago de prueba. La deuda sigue pendiente.');
+  }
+  if (intent.status !== 'succeeded' || intent.amount_received !== amount || intent.payment_method !== card.method) {
+    fail(503, uncertain);
+  }
+  return intent;
+}
+
+export async function paySupplierDebt(db, env = process.env, id, { today = dayInLima() } = {}) {
+  const debt = (await db.query(
+    `SELECT d.id,d.status,d.amount_cents,d.attempt_id,c.stripe_destination
+     FROM debts d JOIN creditors c ON c.id=d.creditor_id AND c.portfolio=d.portfolio
+     WHERE d.id=$1 AND d.portfolio='final' AND d.category='supplier' AND c.category='supplier'`, [id]
+  )).rows[0];
+  if (!debt) fail(404, 'No se encontró la deuda del proveedor.');
+  const mode = resolvePaymentMode(env);
+  if (debt.status !== 'pending' && !(mode === 'sandbox' && debt.status === 'processing')) fail(409, changed);
+  const card = await readCard(db);
+  if (!card) fail(409, 'Primero el gerente debe configurar la tarjeta.');
+  if (card.gateway_mode !== mode) fail(409, 'La tarjeta pertenece a otro modo de prueba.');
+
+  const intent = mode === 'sandbox' ? await charge(db, env, debt, card) : null;
+  const payment_ref = intent ? 'stripe:' + intent.id : 'sim:' + randomUUID();
+  const created = intent?.latest_charge?.created;
+  const paidAt = created ? new Date(created * 1000) : new Date();
+  const receipt = { mode, payment_ref, amount_cents: debt.amount_cents, paid_at: paidAt.toISOString() };
+  const result = await db.query(
+    `UPDATE debts SET status='paid', payment_method='card', payment_ref=$1, payment_receipt=$2,
+       paid_at=$3, effective_paid_date=$4
+     WHERE id=$5 AND portfolio='final' AND status=$6 AND COALESCE(attempt_id,'')=$7`,
+    [payment_ref, JSON.stringify(receipt), receipt.paid_at, created ? dayInLima(paidAt) : today,
+      id, intent ? 'processing' : 'pending', intent?.id || '']
+  );
+  if (!result.count) fail(409, changed);
+  return { status: 'paid', mode, payment_ref, receipt };
 }

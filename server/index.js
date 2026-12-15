@@ -1,7 +1,23 @@
-import {openDb} from './db.js';
-import {createApp} from './app.js';
-import {pushService,notifyDue} from './push.js';
-if(!process.env.PAYMENT_MODE&&process.env.NODE_ENV!=='production')process.env.PAYMENT_MODE='demo';
-const db=await openDb(),push=pushService(),app=createApp(db,{push}),port=Number(process.env.PORT||3001);
-app.listen(port,'0.0.0.0',()=>console.log('API DEUDAS en puerto '+port));
-if(process.env.NODE_ENV!=='production'&&push.enabled){setInterval(()=>notifyDue(db,push).catch(e=>console.error(e.message)),60000).unref();}
+import { loadMail } from './mail-config.js';
+import express from 'express';
+import { openDb } from './db.js';
+import { createApp } from './app.js';
+import { ensureLocalVapid, pushService, notifyDue } from './push.js';
+
+loadMail();
+process.env.WINDOWS_NOTICES ??= 'true';
+await ensureLocalVapid();
+const db = await openDb();
+const push = pushService();
+const app = createApp(db, { push });
+const port = Number(process.env.PORT || 3001);
+app.use(express.static('dist'));
+app.listen(port, process.env.NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1', () =>
+  console.log('DEUDAS · http://127.0.0.1:' + port)
+);
+
+if (push.enabled || push.windows) {
+  const run = () => notifyDue(db, push, undefined, { portfolio: 'final' }).catch(e => console.error(e.message));
+  run();
+  setInterval(run, process.env.NODE_ENV === 'production' ? 300000 : 60000).unref();
+}
