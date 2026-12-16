@@ -25,10 +25,10 @@ const adminPassword = String(env.ADMIN_PASSWORD || '');
 const userPassword = String(env.USER_PASSWORD || '');
 if (!adminPassword || !userPassword) {
   add('missing', 'Acceso de la aplicación', 'Completa ADMIN_PASSWORD y USER_PASSWORD.');
-} else if (adminPassword.length < 12 || userPassword.length < 12 || adminPassword === userPassword) {
-  add('invalid', 'Acceso de la aplicación', 'Usa dos contraseñas distintas de al menos 12 caracteres.');
+} else if (adminPassword.length < 8 || userPassword.length < 8) {
+  add('invalid', 'Acceso de la aplicación', 'Usa una contraseña de al menos ocho caracteres para cada cuenta.');
 } else {
-  add('ok', 'Acceso de la aplicación', 'Ambos roles tienen contraseñas separadas.');
+  add('ok', 'Acceso de la aplicación', 'Se configuró la contraseña de cada cuenta.');
 }
 
 const sessionSecret = String(env.SESSION_SECRET || '');

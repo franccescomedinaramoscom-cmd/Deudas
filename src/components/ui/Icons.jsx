@@ -47,6 +47,15 @@ export function PlusIcon({ size = 16, className = '' }) {
   );
 }
 
+export function CalendarIcon({ size = 16 }) {
+  return (
+    <Svg size={size}>
+      <rect x="3" y="5" width="18" height="16" rx="2" />
+      <path d="M7 2v6m10-6v6M3 11h18" />
+    </Svg>
+  );
+}
+
 export function BellIcon({ size = 16, className = '' }) {
   return (
     <Svg size={size} className={className}>

@@ -1,4 +1,4 @@
-import { mkdir, writeFile, unlink } from 'node:fs/promises';
+import { mkdir, writeFile, readFile, unlink } from 'node:fs/promises';
 import { resolve, basename } from 'node:path';
 
 export function storage(env = process.env) {
@@ -16,7 +16,7 @@ export function storage(env = process.env) {
 
   return {
     put: async (path, bytes, mime) => {
-      if (!/^[\w-]+\.(pdf|png|jpg)$/.test(path)) throw new Error('Nombre de archivo inválido');
+      if (!/^[\w-]+\.(pdf|png|jpg|bin)$/.test(path)) throw new Error('Nombre de archivo inválido');
       if (remote) {
         const r = await fetch(base + path, {
           method: 'POST',
@@ -29,8 +29,15 @@ export function storage(env = process.env) {
       await mkdir(dir, { recursive: true });
       await writeFile(resolve(dir, path), bytes, { flag: 'wx' });
     },
+    get: async path => {
+      if (!/^[\w-]+\.(pdf|png|jpg|bin)$/.test(path)) throw new Error('Archivo inválido');
+      if (!remote) return readFile(resolve(dir, path));
+      const response = await fetch(base.replace('/object/', '/object/authenticated/') + path, { headers });
+      if (!response.ok) throw new Error('No se pudo recuperar el documento.');
+      return Buffer.from(await response.arrayBuffer());
+    },
     remove: async (path) => {
-      if (!path || !/^[\w-]+\.(pdf|png|jpg)$/.test(path)) return;
+      if (!path || !/^[\w-]+\.(pdf|png|jpg|bin)$/.test(path)) return;
       if (remote) {
         await fetch(base.slice(0, -1), {
           method: 'DELETE',

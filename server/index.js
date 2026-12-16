@@ -11,7 +11,7 @@ const db = await openDb();
 const push = pushService();
 const app = createApp(db, { push });
 const port = Number(process.env.PORT || 3001);
-app.use(express.static('dist'));
+app.use(express.static(process.env.DEUDAS_DIST || 'dist'));
 app.listen(port, process.env.NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1', () =>
   console.log('DEUDAS · http://127.0.0.1:' + port)
 );

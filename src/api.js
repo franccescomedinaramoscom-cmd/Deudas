@@ -5,7 +5,7 @@ export const json = (method, body = {}) => ({
   method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
 });
 
-export async function api(path, options = {}) {
+export async function api(path, options = {}, binary = false) {
   const headers = new Headers(options.headers);
   if (hasToken()) headers.set('Authorization', 'Bearer ' + sessionStorage.getItem(key));
   let response;
@@ -14,6 +14,7 @@ export async function api(path, options = {}) {
   } catch {
     throw new Error('No se pudo conectar con el servidor.');
   }
+  if (binary && response.ok) return response.blob();
   const data = await response.json().catch(() => null);
   if (!response.ok || !data) {
     if (response.status === 401) setToken('');

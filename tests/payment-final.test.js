@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { openDb } from '../server/db.js';
+import { recordVoucher } from '../server/domain.js';
 import { getCard, saveCard, paySupplierDebt } from '../server/payment.js';
 
 const today = '2026-12-15';
@@ -28,8 +29,9 @@ test('Una tarjeta simulada cubre dos deudas sin reemplazo ni pago duplicado', as
   const db = await setup(t);
   assert.equal(await getCard(db), null);
   await assert.rejects(pay(db), { statusCode: 409 });
-  const card = await saveCard(db, {});
-  assert.deepEqual(card, { brand: 'Visa', last4: '4242', gateway_mode: 'simulated' });
+  const details = { holder:'Ana Vega', bank:'BCP', expiry:'12/33' };
+  const card = await saveCard(db, {}, {...details,brand:'Visa',last4:'4242'},today);
+  assert.deepEqual(card, { ...details, brand: 'Visa', last4: '4242', gateway_mode: 'simulated' });
   await assert.rejects(saveCard(db, sandbox), { statusCode: 409 });
   await assert.rejects(pay(db, sandbox), { statusCode: 409 });
   const payments = await Promise.allSettled([pay(db), pay(db)]);
@@ -66,6 +68,23 @@ const order = {
   payment_method: 'pm_demo', customer: 'cus_demo', metadata: { debt_id: 'a' },
   transfer_data: { destination: 'acct_supplier', amount: 1000 }
 };
+
+test('Una orden con tarjeta o destino distintos se descarta antes de reservar la deuda', async t => {
+  const db = await setup(t);
+  const invalid = [
+    { ...order, payment_method: 'pm_otra' },
+    { ...order, transfer_data: { destination: 'acct_otro', amount: 1000 } }
+  ];
+  const calls = mockStripe(t, () => Response.json(invalid.shift()));
+  await saveCard(db, sandbox);
+  for (let i = 0; i < 2; i++) {
+    await assert.rejects(pay(db, sandbox), { statusCode: 502 });
+    const debt = await row(db);
+    assert.equal(debt.status, 'pending');
+    assert.equal(debt.attempt_id, null);
+  }
+  assert.deepEqual(calls.map(c => c.path), ['payment_intents', 'payment_intents']);
+});
 
 test('Stripe confirma una sola vez aunque se pulse dos veces', async t => {
   const db = await setup(t);
@@ -109,6 +128,30 @@ test('Una respuesta perdida se aclara con la orden original sin volver a cobrar'
   assert.equal(calls[2].method, 'GET');
   await assert.rejects(pay(db, sandbox), { statusCode: 409 });
   assert.equal(calls.length, 3);
+});
+
+test('El voucher exige un comprobante válido y no cierra un pago por tarjeta en proceso', async t => {
+  const db = await setup(t);
+  const saved = new Map();
+  const files = { put: (key, bytes) => saved.set(key, bytes), remove: key => saved.delete(key) };
+  const file = { originalname: 'pago.pdf', buffer: Buffer.from('%PDF-1.4\n%%EOF') };
+  await assert.rejects(recordVoucher(db, files, 'a', { ...file, buffer: Buffer.from('texto') }, today),
+    { statusCode: 400 });
+  assert.equal((await row(db)).status, 'pending');
+  assert.equal(saved.size, 0);
+
+  mockStripe(t, path => {
+    if (path === 'payment_intents') return Response.json(order);
+    throw new Error('Sin conexión');
+  });
+  await saveCard(db, sandbox);
+  await assert.rejects(pay(db, sandbox), { statusCode: 503 });
+  await assert.rejects(recordVoucher(db, files, 'a', file, today), { statusCode: 409 });
+  assert.equal(saved.size, 0);
+  const debt = await row(db);
+  assert.equal(debt.status, 'processing');
+  assert.equal(debt.attempt_id, order.id);
+  assert.equal(debt.voucher_path, null);
 });
 
 test('El rechazo definitivo deja la deuda pendiente y respeta el destino por defecto', async t => {

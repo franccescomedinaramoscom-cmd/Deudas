@@ -1,6 +1,6 @@
 import React from 'react';
 
-export default function LoginView({ onLogin, busy, error, mode }) {
+export default function LoginView({ onLogin, busy, error }) {
   return (
     <main className="login">
       <section className="panel stack">
@@ -13,11 +13,9 @@ export default function LoginView({ onLogin, busy, error, mode }) {
           event.preventDefault();
           onLogin(Object.fromEntries(new FormData(event.currentTarget)));
         }}>
-          <label>Usuario
-            <select name="username" autoComplete="username">
-              <option value="asistente">Asistente</option>
-              <option value="admin">Gerente</option>
-            </select>
+          <label>Correo o usuario
+            <input name="username" autoComplete="username" autoCapitalize="none"
+              spellCheck={false} placeholder="nombre@ejemplo.com" required />
           </label>
           <label>Contraseña
             <input name="password" type="password" autoComplete="current-password" required />
@@ -25,7 +23,6 @@ export default function LoginView({ onLogin, busy, error, mode }) {
           {error && <p className="error" role="alert">{error}</p>}
           <button className="btn btn-primary" disabled={busy}>{busy ? 'Ingresando…' : 'Ingresar'}</button>
         </form>
-        {mode && <span className="hint">{mode === 'sandbox' ? 'Tarjeta de prueba de Stripe' : 'Pagos con tarjeta simulados'}</span>}
       </section>
     </main>
   );

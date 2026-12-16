@@ -43,62 +43,117 @@ function cleanName(input) {
 // La misma clave para «BCP» y «bcp», sin consultar datos de identidad.
 const supplierKey = name => 'final:' + name.toLocaleLowerCase('es-PE');
 
-export async function addSupplier(db, name, destination = '') {
-  name = cleanName(name);
-  const id = supplierKey(name);
+export async function addSupplier(db, body) {
+  const name = cleanName(body.name);
   const saved = await db.query(
-    `INSERT INTO creditors(id, name, category, stripe_destination, portfolio, created_at)
-     VALUES($1,$2,'supplier',$3,'final',$4) ON CONFLICT(id) DO NOTHING`,
-    [id, name, destination, new Date().toISOString()]
+    `INSERT INTO creditors(id,name,category,portfolio,created_at)
+     VALUES($1,$2,'service','final',$3) ON CONFLICT(id) DO NOTHING`,
+    [supplierKey(name), name, new Date().toISOString()]
   );
-  if (!saved.count) throw error('El proveedor ya está registrado.', 409);
-  // Permite que Gerencia habilite el pago después del alta, sin tocar pagos anteriores.
-  const { rows } = await db.query(
-    "SELECT DISTINCT creditor_name FROM debts WHERE portfolio='final' AND status='pending' AND creditor_id IS NULL"
-  );
-  for (const row of rows) {
-    if (supplierKey(row.creditor_name) === id) {
-      await db.query(
-        `UPDATE debts SET creditor_id=$1, category='supplier'
-         WHERE portfolio='final' AND status='pending' AND creditor_id IS NULL AND creditor_name=$2`,
-        [id, row.creditor_name]
-      );
-    }
-  }
+  if (!saved.count) throw error('El acreedor ya está registrado.', 409);
   return { name };
 }
 
-const visibleFields = 'id, creditor_name, amount_cents, due_date, status, category';
+export function cardDisplay(body, today = dayInLima()) {
+  const holder = cleanName(body.holder);
+  const bank = cleanName(body.bank);
+  const { brand, last4, expiry } = body;
+  if (holder.length > 60 || !/^\p{L}[\p{L} .’'-]* \p{L}[\p{L} .’'-]*$/u.test(holder)) throw error('Indica nombres y apellidos del titular.');
+  if (bank.length > 60 || !/\p{L}.*\p{L}/u.test(bank) || /\d{4}/.test(bank.replace(/\D/g,''))) throw error('Revisa el nombre del banco.');
+  if (!['Visa', 'Mastercard'].includes(brand) || typeof last4 !== 'string' || !/^\d{4}$/.test(last4)) throw error('Revisa la tarjeta.');
+  if (typeof expiry !== 'string' || !/^(0[1-9]|1[0-2])\/\d{2}$/.test(expiry)) throw error('Usa MM/AA para el vencimiento.');
+  if ('20' + expiry.slice(3) + '-' + expiry.slice(0, 2) < today.slice(0, 7)) throw error('La tarjeta está vencida.');
+  return { holder, bank, brand, last4, expiry };
+}
 
-export async function createDebt(db, { creditor_name, amount, due_date }) {
+export async function setDestination(db, body, destination, today) {
+  const name = cleanName(body.name);
+  const card = cardDisplay(body, today);
+  const saved = await db.query(
+    `UPDATE creditors SET category='supplier',stripe_destination=$2,card_details=$3
+     WHERE id=$1 AND portfolio='final' AND stripe_destination=''`,
+    [supplierKey(name), destination, JSON.stringify(card)]
+  );
+  if (!saved.count) throw error('Selecciona un acreedor registrado con una tarjeta editable.', 409);
+  return { name };
+}
+
+const visibleFields = 'id, creditor_name, amount_cents, due_date, status, category, assigned_role, invoice_name';
+
+export async function createDebt(db, { creditor_name, amount, due_date, assigned_role = 'user' }, file, files) {
   const name = cleanName(creditor_name);
+  if (!['user','admin'].includes(assigned_role)) throw error('Elige quién paga.');
+  const creditor = (await db.query(
+    "SELECT id, name, category FROM creditors WHERE portfolio='final' AND id=$1", [supplierKey(name)]
+  )).rows[0];
+  if (!creditor) throw error('Selecciona un acreedor registrado.');
+  if (!file?.buffer?.length) throw error('Adjunta el documento de sustento.');
   const value = String(amount ?? '').trim().replace(',', '.');
   const cents = Math.round(Number(value) * 100);
   if (!/^\d+(\.\d{1,2})?$/.test(value) || cents < 1 || cents > 2147483647) {
     throw error('Ingresa un monto positivo en soles con hasta dos decimales.');
   }
   if (!validDate(due_date)) throw error('Elige una fecha de vencimiento.');
-  const id = randomUUID();
-  const result = await db.query(
-    `INSERT INTO debts(id, portfolio, creditor_id, creditor_name, category, description,
-                       amount_cents, due_date, created_at)
-     SELECT $1, 'final', c.id, $2, CASE WHEN c.id IS NULL THEN 'service' ELSE 'supplier' END,
-            '', $3, $4, $5
-     FROM (SELECT 1 AS seed) AS seed LEFT JOIN creditors c ON c.id=$6 AND c.portfolio='final'
-     RETURNING ${visibleFields}`,
-    [id, name, cents, due_date, new Date().toISOString(), supplierKey(name)]
-  );
-  return result.rows[0];
+  const path = randomUUID() + '.bin';
+  const filename = Buffer.from(file.originalname, 'latin1').toString('utf8').replace(/[\\/\x00-\x1f]/g, '_');
+  await files.put(path, file.buffer, 'application/octet-stream');
+  try {
+    const { rows } = await db.query(
+      `INSERT INTO debts(id,portfolio,creditor_id,creditor_name,category,description,
+        amount_cents,due_date,created_at,assigned_role,invoice_path,invoice_name)
+       VALUES($1,'final',$2,$3,$4,'',$5,$6,$7,$8,$9,$10) RETURNING ${visibleFields}`,
+      [randomUUID(), creditor.id, creditor.name, creditor.category, cents, due_date,
+       new Date().toISOString(), assigned_role, path, filename]
+    );
+    return rows[0];
+  } catch (e) {
+    await files.remove(path);
+    throw e;
+  }
 }
 
-export async function pending(db, today, month) {
-  if (month !== undefined && !validMonth(month)) throw error('Elige un mes válido.');
+export async function pending(db, today, role, date) {
+  if (date !== undefined && !validDate(date)) throw error('Elige una fecha válida.');
+  const admin = role === 'admin';
+  const month = today.slice(0, 7);
+  if (admin && date && date.slice(0, 7) > month) return [];
+  const filter = date ? 'due_date=$1' : 'substr(due_date,1,7) <= $1';
+  return (await db.query(
+    `SELECT id, creditor_name, amount_cents, due_date, status, assigned_role, invoice_name,
+      COALESCE((SELECT c.category FROM creditors c WHERE c.id=debts.creditor_id AND c.portfolio=debts.portfolio), category) AS category
+     FROM debts WHERE portfolio='final' AND status<>'paid' AND ${filter}
+     ${admin ? "AND assigned_role='admin'" : ''}
+     ORDER BY CASE WHEN due_date > $2 THEN 1 ELSE 0 END,
+       CASE WHEN due_date > $2 THEN due_date END, due_date DESC, created_at, id`, [date ?? month, today]
+  )).rows;
+}
+
+export async function calendar(db, month) {
+  if (!validMonth(month)) throw error('Elige un mes válido.');
   const { rows } = await db.query(
-    `SELECT ${visibleFields} FROM debts
-     WHERE portfolio='final' AND status<>'paid' AND substr(due_date,1,7) ${month ? '=' : '<='} $1
-     ORDER BY due_date, created_at, id`, [month || today.slice(0, 7)]
+    `SELECT due_date, COUNT(*) AS n FROM debts WHERE portfolio='final' AND status<>'paid'
+     AND substr(due_date,1,7)=$1 GROUP BY due_date`, [month]
   );
-  return rows;
+  return Object.fromEntries(rows.map(row => [row.due_date, Number(row.n)]));
+}
+
+export async function chartDetail(db, month, date) {
+  const { rows } = await db.query(
+    `SELECT due_date, id, creditor_name, assigned_role, status, amount_cents
+     FROM debts WHERE portfolio='final' AND status<>'paid' AND due_date BETWEEN $1 AND $2
+     ORDER BY due_date, creditor_name, id`, [date || month + '-01', date || month + '-31']
+  );
+  const days = [];
+  for (const { due_date, ...debt } of rows) {
+    if (days.at(-1)?.due_date !== due_date) {
+      days.push({ due_date, count: 0, amount_cents: 0, debts: [] });
+    }
+    const day = days.at(-1);
+    day.debts.push(debt);
+    day.count++;
+    day.amount_cents += debt.amount_cents;
+  }
+  return days;
 }
 
 export async function recordVoucher(db, files, id, file, today) {
@@ -111,10 +166,10 @@ export async function recordVoucher(db, files, id, file, today) {
     const result = await db.query(
       `UPDATE debts SET status='paid', payment_method='voucher', paid_at=$1,
         effective_paid_date=$2, voucher_path=$3, voucher_name=$4
-       WHERE id=$5 AND portfolio='final' AND status='pending' AND category<>'supplier'`,
+       WHERE id=$5 AND portfolio='final' AND status='pending'`,
       [new Date().toISOString(), today, path, name, id]
     );
-    if (!result.count) throw error('La deuda ya no está pendiente o requiere el pago a proveedor.', 409);
+    if (!result.count) throw error('La deuda ya no está pendiente.', 409);
   } catch (e) {
     await files.remove(path);
     throw e;
@@ -122,14 +177,14 @@ export async function recordVoucher(db, files, id, file, today) {
   return { status: 'paid', payment_method: 'voucher' };
 }
 
-export async function chart(db, today) {
-  const months = monthsEnding(today);
+export async function chart(db, today, date) {
+  const months = date ? [date.slice(0, 7)] : monthsEnding(today);
   const { rows } = await db.query(
     `SELECT substr(due_date,1,7) AS month, SUM(amount_cents) AS total,
        SUM(CASE WHEN status='paid' THEN amount_cents ELSE 0 END) AS paid,
        COUNT(*) AS count
-     FROM debts WHERE portfolio='final' AND substr(due_date,1,7) BETWEEN $1 AND $2
-     GROUP BY substr(due_date,1,7)`, [months[0], months.at(-1)]
+     FROM debts WHERE portfolio='final' AND due_date BETWEEN $1 AND $2
+     GROUP BY substr(due_date,1,7)`, [date || months[0] + '-01', date || months.at(-1) + '-31']
   );
   return months.map(month => {
     const row = rows.find(r => r.month === month);

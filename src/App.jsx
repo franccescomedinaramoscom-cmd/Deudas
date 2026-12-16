@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { api, dateLabel, hasToken, json, monthLabel, setToken } from './api.js';
+import { api, hasToken, json, monthLabel, setToken } from './api.js';
 import LoginView from './components/LoginView.jsx';
 import DashboardTab from './components/DashboardTab.jsx';
+import CreditorsTab from './components/CreditorsTab.jsx';
 import SettingsTab from './components/SettingsTab.jsx';
 import AnalyticsTab from './components/AnalyticsTab.jsx';
 import NotificationsModal from './components/NotificationsModal.jsx';
@@ -9,14 +10,13 @@ import { BellIcon, LogOutIcon } from './components/ui/Icons.jsx';
 
 export default function App() {
   const [session, setSession] = useState(null);
-  const [mode, setMode] = useState('');
   const [tab, setTab] = useState('Pendientes');
   const [alerts, setAlerts] = useState(false);
   const [busy, setBusy] = useState(hasToken);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const [rows, setRows] = useState([]);
-  const [month, setMonth] = useState('');
+  const [date, setDate] = useState('');
   const request = useRef(0);
 
   function logout() {
@@ -24,21 +24,21 @@ export default function App() {
     setToken('');
     setSession(null);
     setTab('Pendientes');
-    setMonth('');
+    setDate('');
     setAlerts(false);
     setRows([]);
     setMessage('');
     setError('');
   }
 
-  async function refresh(period = month) {
+  async function refresh(period = date) {
     const id = ++request.current;
     const [account, debts] = await Promise.all([
-      api('/api/session'), api('/api/debts' + (period ? '?month=' + period : ''))
+      api('/api/session'), api('/api/debts' + (period ? '?date=' + period : ''))
     ]);
     if (id !== request.current) return;
     setSession(account);
-    setMonth(period);
+    setDate(period);
     setRows(debts);
   }
 
@@ -48,7 +48,6 @@ export default function App() {
   }
 
   useEffect(() => {
-    api('/api/health').then(data => setMode(data.payments)).catch(reportError);
     if (hasToken()) refresh().catch(reportError).finally(() => setBusy(false));
   }, []);
 
@@ -58,14 +57,14 @@ export default function App() {
       if (!document.hidden) refresh().catch(reportError);
     };
     window.addEventListener('focus', reload);
-    const timer = setInterval(reload, 60000);
+    const timer = setInterval(reload, 30000);
     return () => {
       window.removeEventListener('focus', reload);
       clearInterval(timer);
     };
-  }, [session, busy, month]);
+  }, [session, busy, date]);
 
-  async function run(action, { reload = true, period = month } = {}) {
+  async function run(action, { reload = true, period = date } = {}) {
     if (busy) return;
     setBusy(true);
     setError('');
@@ -92,21 +91,22 @@ export default function App() {
   function exportReport(period) {
     run(async () => {
       const result = await api('/api/report/' + period + '/email', json('POST'));
-      return { message: 'El servicio de correo aceptó el PDF de ' + monthLabel(period) + ' para el gerente (' + result.count + ' pagos).' };
+      const count = result.count === 1 ? '1 pago' : result.count + ' pagos';
+      return { message: 'PDF de ' + monthLabel(period) + ' aceptado para envío al gerente · ' + count };
     }, { reload: false });
   }
 
-  if (!session) return <LoginView onLogin={login} busy={busy} mode={mode} error={error} />;
+  if (!session) return <LoginView onLogin={login} busy={busy} error={error} />;
 
   const admin = session.role === 'admin';
-  const tabs = admin ? ['Pendientes', 'Gráfico', 'Configuración'] : ['Pendientes'];
+  const tabs = admin ? ['Pendientes', 'Gráfico', 'Configuración'] : ['Pendientes', 'Acreedores'];
   const props = { session, busy, run, error, clearError: () => setError(''), exportReport };
   return (
     <>
       <header className="top">
         <div className="wrap toolbar">
           <div className="brand"><img src="/icon.svg" alt="" />Deudas</div>
-          {admin && <nav aria-label="Principal">{tabs.map(item =>
+          <nav aria-label="Principal">{tabs.map(item =>
             <button key={item} className={tab === item ? 'active' : ''} disabled={busy}
               aria-current={tab === item ? 'page' : undefined} onClick={() => {
                 setError('');
@@ -114,7 +114,7 @@ export default function App() {
                 setTab(item);
                 refresh().catch(reportError);
               }}>{item}</button>
-          )}</nav>}
+          )}</nav>
           <div className="account">
             <span title={session.email}>{admin ? 'Gerente' : 'Asistente'}</span>
             <button className="btn btn-ghost" onClick={() => setAlerts(true)} aria-label="Avisos del dispositivo" title="Avisos del dispositivo">
@@ -126,15 +126,12 @@ export default function App() {
           </div>
         </div>
       </header>
-      <main className="wrap content">
-        <div className="context">
-          <span>Hoy en Lima · {dateLabel(session.today)}</span>
-          <span className="mode">{session.paymentMode === 'sandbox' ? 'Stripe en pruebas' : 'Tarjeta simulada'}</span>
-        </div>
+      <main className={'wrap content' + (admin ? ' manager' : '')}>
         {message && <div className="notice" role="status">{message}</div>}
         {error && <div className="error" role="alert">{error}</div>}
-        {tab === 'Pendientes' && <DashboardTab {...props} rows={rows} month={month}
-          selectMonth={period => run(() => refresh(period), { reload: false })} />}
+        {tab === 'Pendientes' && <DashboardTab {...props} rows={rows} date={date}
+          selectDate={period => run(() => refresh(period), { reload: false })} />}
+        {!admin && tab === 'Acreedores' && <CreditorsTab {...props} />}
         {tab === 'Gráfico' && <AnalyticsTab {...props} />}
         {tab === 'Configuración' && <SettingsTab {...props} />}
       </main>

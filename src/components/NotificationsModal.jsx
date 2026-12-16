@@ -2,10 +2,18 @@ import React, { useEffect, useState } from 'react';
 import Modal from './ui/Modal.jsx';
 import { api, json } from '../api.js';
 
-const activatedKey = 'deudas-final-avisos';
+function decodeKey(key) {
+  const bytes = atob(key.replace(/-/g, '+').replace(/_/g, '/'));
+  return Uint8Array.from(bytes, c => c.charCodeAt(0));
+}
+
+function usesKey(sub, applicationServerKey) {
+  return new Uint8Array(sub.options.applicationServerKey).toString() === applicationServerKey.toString();
+}
 
 export default function NotificationsModal({ onClose }) {
   const [nativeEnabled, setNativeEnabled] = useState(false);
+  const [nativeOther, setNativeOther] = useState(false);
   const [windows, setWindows] = useState(false);
   const [key, setKey] = useState('');
   const [active, setActive] = useState(false);
@@ -15,12 +23,10 @@ export default function NotificationsModal({ onClose }) {
   useEffect(() => {
     async function prepare() {
       const config = await api('/api/push/key');
-      if (config.windows && config.native) {
-        setWindows(true);
-        setNativeEnabled(true);
-        return;
-      }
-      if (config.windows) setWindows(true);
+      setWindows(config.windows);
+      setNativeEnabled(config.native);
+      setNativeOther(config.nativeOther);
+      if (config.native) return;
       if (!window.isSecureContext || !navigator.serviceWorker || !window.PushManager || !window.Notification) {
         throw new Error('Usa Chrome o Edge desde HTTPS o localhost para activar los avisos.');
       }
@@ -28,7 +34,11 @@ export default function NotificationsModal({ onClose }) {
       if (!config.enabled || !config.key) throw new Error('Faltan las claves de Web Push en el servidor.');
       const registration = await navigator.serviceWorker.getRegistration('/');
       const sub = await registration?.pushManager.getSubscription();
-      setActive(Boolean(sub && Notification.permission === 'granted' && localStorage.getItem(activatedKey) === config.key));
+      // La misma suscripción del navegador puede haber cambiado de responsable.
+      if (sub && Notification.permission === 'granted' && usesKey(sub, decodeKey(config.key))) {
+        const status = await api('/api/push/status', json('POST', { endpoint: sub.endpoint }));
+        setActive(status.active);
+      }
       setKey(config.key);
     }
     prepare().catch(e => setError(e.message)).finally(() => setBusy(false));
@@ -53,16 +63,14 @@ export default function NotificationsModal({ onClose }) {
     await navigator.serviceWorker.register('/sw.js');
     const registration = await navigator.serviceWorker.ready;
     const manager = registration.pushManager;
-    const bytes = atob(key.replace(/-/g, '+').replace(/_/g, '/'));
-    const applicationServerKey = Uint8Array.from(bytes, c => c.charCodeAt(0));
+    const applicationServerKey = decodeKey(key);
     let sub = await manager.getSubscription();
-    if (sub && new Uint8Array(sub.options.applicationServerKey).toString() !== applicationServerKey.toString()) {
+    if (sub && !usesKey(sub, applicationServerKey)) {
       await sub.unsubscribe();
       sub = null;
     }
     sub ??= await manager.subscribe({ userVisibleOnly: true, applicationServerKey });
     await api('/api/push/subscribe', json('POST', sub.toJSON()));
-    localStorage.setItem(activatedKey, key);
     setActive(true);
   }
 
@@ -70,10 +78,9 @@ export default function NotificationsModal({ onClose }) {
     const registration = await navigator.serviceWorker.ready;
     const sub = await registration.pushManager.getSubscription();
     if (sub) {
-      await api('/api/push/subscribe', json('DELETE', { endpoint: sub.endpoint }));
-      await sub.unsubscribe();
+      const { removed } = await api('/api/push/subscribe', json('DELETE', { endpoint: sub.endpoint }));
+      if (removed) await sub.unsubscribe();
     }
-    localStorage.removeItem(activatedKey);
     setActive(false);
   }
 
@@ -89,14 +96,14 @@ export default function NotificationsModal({ onClose }) {
   return (
     <Modal title="Avisos del dispositivo" onClose={onClose} busy={busy}>
       <div className="stack">
-        <p>Recibe un aviso en este equipo el día que vence cada deuda pendiente, incluso con la página cerrada.</p>
-        {windows ? <p className="hint">Con el servidor local en marcha, Windows recibe los avisos mediante PowerShell incluso si cierras el navegador.</p> : <p className="hint">Permite las notificaciones del navegador en Windows y su ejecución en segundo plano.</p>}
+        <p>Recibe un aviso el día en que vence cada deuda a tu cargo, incluso con la página cerrada.</p>
+        {windows && !active ? <p className="hint">Con el servidor local en marcha, Windows avisa a la última cuenta que inició sesión o activó los avisos.</p> : <p className="hint">Permite las notificaciones del navegador y su ejecución en segundo plano.</p>}
         {windows && !active && <>
-          <strong>{nativeEnabled ? 'Avisos de Windows activados' : 'Avisos de Windows desactivados'}</strong>
+          <strong>{nativeOther ? 'Windows avisa a otra cuenta' : nativeEnabled ? 'Avisos de Windows activados' : 'Avisos de Windows desactivados'}</strong>
           <button className="btn" disabled={busy} onClick={() => run(async () => {
             await api('/api/push/windows', json('POST', {active: !nativeEnabled}));
             onClose();
-          })}>{nativeEnabled ? 'Desactivar avisos de Windows' : 'Activar avisos de Windows'}</button>
+          })}>{nativeOther ? 'Usar Windows para mi cuenta' : nativeEnabled ? 'Desactivar avisos de Windows' : 'Activar avisos de Windows'}</button>
         </>}
         {error && <p className="error" role="alert">{error}</p>}
         {busy && <p className="hint" role="status">Comprobando avisos…</p>}

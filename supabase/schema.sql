@@ -4,6 +4,7 @@ CREATE TABLE IF NOT EXISTS creditors (
   name text NOT NULL,
   category text NOT NULL DEFAULT 'supplier',
   portfolio text NOT NULL DEFAULT 'final',
+  card_details text,
   stripe_destination text NOT NULL DEFAULT '',
   created_at text NOT NULL
 );
@@ -24,6 +25,9 @@ CREATE TABLE IF NOT EXISTS debts (
   payment_ref text UNIQUE,
   payment_receipt text,
   attempt_id text,
+  assigned_role text NOT NULL DEFAULT 'user',
+  invoice_path text,
+  invoice_name text,
   voucher_path text,
   voucher_name text,
   created_at text NOT NULL

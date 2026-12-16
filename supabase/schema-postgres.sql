@@ -51,6 +51,11 @@ CREATE TABLE IF NOT EXISTS notifications (
   PRIMARY KEY(debt_id, endpoint, day)
 );
 
+ALTER TABLE debts ADD COLUMN IF NOT EXISTS assigned_role text NOT NULL DEFAULT 'user';
+ALTER TABLE debts ADD COLUMN IF NOT EXISTS invoice_path text;
+ALTER TABLE debts ADD COLUMN IF NOT EXISTS invoice_name text;
+ALTER TABLE creditors ADD COLUMN IF NOT EXISTS card_details text;
+
 -- Solo la API del servidor opera estas tablas.
 ALTER TABLE creditors ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON TABLE creditors FROM anon, authenticated;

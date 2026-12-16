@@ -27,6 +27,17 @@ export async function openDb({ url = process.env.DATABASE_URL, file = process.en
   const db = new DatabaseSync(file);
   db.exec('PRAGMA foreign_keys=ON;');
   db.exec(sqliteSchema);
+  // Conservar carteras existentes al incorporar asignación y sustento.
+  function ensureColumns(table, fields) {
+    const existing = db.prepare('PRAGMA table_info(' + table + ')').all();
+    for (const [name, definition] of Object.entries(fields)) {
+      if (!existing.some(column => column.name === name)) {
+        db.exec('ALTER TABLE ' + table + ' ADD COLUMN ' + name + ' ' + definition);
+      }
+    }
+  }
+  ensureColumns('debts', { assigned_role: "text NOT NULL DEFAULT 'user'", invoice_path: 'text', invoice_name: 'text' });
+  ensureColumns('creditors', { card_details: 'text' });
   const adapter = {
     query: async (sql, args = []) => {
       const vals = [];

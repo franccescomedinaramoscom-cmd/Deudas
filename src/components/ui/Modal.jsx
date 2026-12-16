@@ -29,7 +29,7 @@ export default function Modal({
       if (!dialogEl) return;
       const focusables = dialogEl.querySelectorAll(FOCUSABLE_SELECTOR);
       if (focusables.length > 0) {
-        (dialogEl.querySelector("input") || focusables[0]).focus();
+        (dialogEl.querySelector("input, select") || focusables[0]).focus();
       } else {
         dialogEl.focus();
       }
