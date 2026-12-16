@@ -2,7 +2,7 @@ import React from 'react';
 import { api, json } from '../api.js';
 import { PlusIcon } from './ui/Icons.jsx';
 
-export function CreditorForm({ busy, run, onSaved }) {
+function CreditorForm({ busy, run }) {
   function save(event) {
     event.preventDefault();
     const form = event.currentTarget;
@@ -10,7 +10,6 @@ export function CreditorForm({ busy, run, onSaved }) {
     run(async () => {
       const saved = await api('/api/creditors', json('POST', { name }));
       form.reset();
-      onSaved?.(saved.name);
       return { message: 'Acreedor registrado. ' + saved.name };
     });
   }
@@ -31,8 +30,11 @@ export default function CreditorsTab({ session, busy, run }) {
       <section className="panel padded stack">
         <h2>Acreedores registrados</h2>
         {session.creditors.length ? <ul className="plain-list">
-          {session.creditors.map(c => <li key={c.name}>{c.name}</li>)}
+          {session.creditors.map(c => <li key={c.name}><span>{c.name}</span>
+            <small>{c.category === 'supplier' ? 'Proveedor' : 'Servicio'}</small>
+          </li>)}
         </ul> : <p className="hint">Todavía no hay acreedores.</p>}
+        <p className="hint">El gerente habilita el pago en un clic desde Configuración → Pago a proveedores.</p>
       </section>
     </div>
   </>;

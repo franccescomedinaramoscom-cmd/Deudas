@@ -31,20 +31,15 @@ function CardPanel({ creditor, session, busy, run }) {
   const saved = destination ? creditor.card : session.card;
   const sandbox = session.paymentMode === 'sandbox';
   const [editing, setEditing] = useState(false);
-  const initial = { holder: saved?.holder || '', bank: saved?.bank || '', expiry: saved?.expiry || '', brand: '', last4: '' };
+  const initial = { holder: saved?.holder || '', bank: saved?.bank || '', expiry: saved?.expiry || '', brand: saved?.brand || '', last4: saved?.last4 || '' };
   const [draft, setDraft] = useState(initial);
   function updateNumber(event) {
-    const input = event.target;
-    const digits = input.value.replace(/[ -]/g, '');
-    const brand = cardBrand(digits);
-    input.setCustomValidity(brand ? '' : 'Revisa los 16 dígitos de la tarjeta Visa o Mastercard.');
-    setDraft({ ...draft, brand, last4: brand ? digits.slice(-4) : '' });
+    const digits = event.target.value.replace(/\D/g, '');
+    setDraft({ ...draft, brand: cardBrand(digits), last4: digits.slice(-4) });
   }
   function update(event) {
     const { name, value } = event.target;
-    let next = value;
-    if (name === 'expiry') next = value.replace(/\D/g, '').slice(0, 4).replace(/^(\d\d)(\d)/, '$1/$2');
-    setDraft({ ...draft, [name]: next });
+    setDraft({ ...draft, [name]: value });
   }
   function save(event) {
     event.preventDefault();
@@ -61,14 +56,13 @@ function CardPanel({ creditor, session, busy, run }) {
     {!form && !sandbox && <button className="btn" onClick={() => { setDraft(initial); setEditing(true); }}>Editar tarjeta</button>}
     {form && <form className="stack" onSubmit={save} autoComplete="off">
       {(destination || !sandbox) && <>
-        <label>Nombres y apellidos del titular<input name="holder" required maxLength={60} value={draft.holder || ''} onChange={update} /></label>
-        <label>Número de tarjeta<input required inputMode="numeric" maxLength={19} onChange={updateNumber}
-          placeholder="0000 0000 0000 0000" autoComplete="off" />
-          <span className="hint">Visa o Mastercard · Solo se guardan los últimos 4 dígitos.</span></label>
+        <label>Titular<input name="holder" value={draft.holder || ''} onChange={update} /></label>
+        <label>Número de tarjeta<input inputMode="numeric" onChange={updateNumber}
+          placeholder={saved?.last4 ? "•••• " + saved.last4 : "0000 0000 0000 0000"} autoComplete="off" />
+          <span className="hint">Solo se guardan los últimos 4 dígitos.</span></label>
         <div className="card-fields">
-          <label>Banco<input name="bank" required maxLength={60} placeholder="Ej. BCP" value={draft.bank || ''} onChange={update} /></label>
-          <label>Vencimiento<input name="expiry" required inputMode="numeric" placeholder="MM/AA" maxLength={5}
-            pattern="(0[1-9]|1[0-2])/[0-9]{2}" value={draft.expiry || ''} onChange={update} /></label>
+          <label>Banco<input name="bank" placeholder="Ej. BCP" value={draft.bank || ''} onChange={update} /></label>
+          <label>Vencimiento<input name="expiry" placeholder="MM/AA" value={draft.expiry || ''} onChange={update} /></label>
         </div>
       </>}
       {destination && sandbox && <label>Cuenta de Stripe
@@ -86,6 +80,14 @@ export default function SettingsTab({ session, busy, run }) {
   const creditor = session.creditors.find(c => c.name === selected) ||
     session.creditors.find(c => c.card) || session.creditors[0];
   const props = { session, busy, run };
+  const supplier = creditor?.category === 'supplier';
+  function changeSupplierStatus() {
+    const name = creditor.name;
+    run(async () => {
+      await api('/api/creditors/supplier', json('PUT', { name, supplier: !supplier }));
+      return { message: supplier ? name + ' se pagará con voucher.' : name + ' quedó registrado como proveedor.' };
+    });
+  }
   function saveEmail(event) {
     event.preventDefault();
     const body = Object.fromEntries(new FormData(event.currentTarget));
@@ -103,14 +105,25 @@ export default function SettingsTab({ session, busy, run }) {
         <CardPanel {...props} />
       </section>
       <section className="panel padded stack">
-        <h2><CreditCardIcon size={21} />Tarjeta del acreedor</h2>
+        <h2><CreditCardIcon size={21} />Pago a proveedores</h2>
         {creditor ? <>
           <label>Acreedor
             <select name="name" disabled={busy} value={creditor.name} onChange={e => setSelected(e.target.value)}>
-              {session.creditors.map(c => <option value={c.name} key={c.name}>{c.name}{c.card ? ' · •••• ' + c.card.last4 : ''}</option>)}
+              {session.creditors.map(c => <option value={c.name} key={c.name}>{c.name}{c.category === 'supplier' ? ' · Proveedor' : ''}</option>)}
             </select>
           </label>
-          <CardPanel {...props} creditor={creditor} key={creditor.name} />
+          {session.paymentMode === 'sandbox' ? <CardPanel {...props} creditor={creditor} key={creditor.name} /> : <>
+            <p className="hint">{supplier
+              ? (session.hasCard ? 'Pago en un clic con la tarjeta del gerente.' : 'Guarda la tarjeta del gerente para habilitar el pago en un clic.')
+              : 'Márcalo como proveedor para pagar sus deudas pendientes y futuras con la tarjeta del gerente.'}</p>
+            <button className={supplier ? 'btn' : 'btn btn-primary'} disabled={busy} onClick={changeSupplierStatus}>
+              {supplier ? 'Quitar de proveedores' : 'Marcar como proveedor'}
+            </button>
+            {supplier && <details key={creditor.name} className="destination-card">
+              <summary>Tarjeta del acreedor (opcional)</summary>
+              <div className="stack"><CardPanel {...props} creditor={creditor} /></div>
+            </details>}
+          </>}
         </> : <p className="hint">El asistente aún no ha registrado acreedores.</p>}
       </section>
       <form className="panel padded stack" onSubmit={saveEmail}>

@@ -31,6 +31,10 @@ export default function App() {
     setError('');
   }
 
+  useEffect(() => {
+    if (session) setTab(session.role === 'admin' ? 'Gráfico' : 'Pendientes');
+  }, [session?.role]);
+
   async function refresh(period = date) {
     const id = ++request.current;
     const [account, debts] = await Promise.all([
@@ -99,7 +103,7 @@ export default function App() {
   if (!session) return <LoginView onLogin={login} busy={busy} error={error} />;
 
   const admin = session.role === 'admin';
-  const tabs = admin ? ['Pendientes', 'Gráfico', 'Configuración'] : ['Pendientes', 'Acreedores'];
+  const tabs = admin ? ['Gráfico', 'Configuración'] : ['Pendientes', 'Acreedores'];
   const props = { session, busy, run, error, clearError: () => setError(''), exportReport };
   return (
     <>
@@ -112,7 +116,7 @@ export default function App() {
                 setError('');
                 setMessage('');
                 setTab(item);
-                refresh().catch(reportError);
+                refresh('').catch(reportError);
               }}>{item}</button>
           )}</nav>
           <div className="account">
@@ -129,7 +133,7 @@ export default function App() {
       <main className={'wrap content' + (admin ? ' manager' : '')}>
         {message && <div className="notice" role="status">{message}</div>}
         {error && <div className="error" role="alert">{error}</div>}
-        {tab === 'Pendientes' && <DashboardTab {...props} rows={rows} date={date}
+        {!admin && tab === 'Pendientes' && <DashboardTab {...props} rows={rows} date={date}
           selectDate={period => run(() => refresh(period), { reload: false })} />}
         {!admin && tab === 'Acreedores' && <CreditorsTab {...props} />}
         {tab === 'Gráfico' && <AnalyticsTab {...props} />}

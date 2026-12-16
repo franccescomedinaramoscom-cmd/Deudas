@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { api, json, dateLabel, monthLabel, money } from '../api.js';
 import Modal from './ui/Modal.jsx';
-import { CreditorForm } from './CreditorsTab.jsx';
 import DueDateCalendar from './DueDateCalendar.jsx';
+import AssistantLedger from './AssistantLedger.jsx';
+import DebtPayment from './DebtPayment.jsx';
 import { CalendarIcon, MailIcon, PlusIcon, FileTextIcon } from './ui/Icons.jsx';
 
 function Support({ debt }) {
@@ -30,7 +31,7 @@ function Support({ debt }) {
       if (link) URL.revokeObjectURL(link);
     };
   }, [debt]);
-  if (!debt.invoice_name) return <p>Registro anterior sin sustento.</p>;
+  if (!debt.invoice_name) return null;
   return <section className="support stack">
     <h3>Documento de sustento</h3>
     {failure ? <p className="error">{failure}</p> : !url ? <p>Cargando documento…</p> :
@@ -47,19 +48,17 @@ export default function DashboardTab({ rows, session, date, selectDate, busy, ru
   const currentMonth = today.slice(0, 7);
   const trigger = useRef(null);
   const [showCalendar, setShowCalendar] = useState(false);
-  const [hasVoucher, setHasVoucher] = useState(false);
   const [dialog, setDialog] = useState(null);
   const [reportMonth, setReportMonth] = useState(null);
   const month = reportMonth ?? (date || today).slice(0, 7);
   const [days, setDays] = useState({});
   const [calendarError, setCalendarError] = useState('');
-  const [creditor, setCreditor] = useState('');
   const admin = session.role === 'admin';
-  const groups = date ? [['Vencimiento · ' + dateLabel(date), rows]] : [
+  const groups = admin ? [
     ['Vencen hoy · ' + dateLabel(today), rows.filter(d => d.due_date === today)],
     ['Vencidas', rows.filter(d => d.due_date < today)],
     ['Por vencer este mes', rows.filter(d => d.due_date > today)]
-  ].filter(([, items]) => items.length);
+  ].filter(([, items]) => items.length) : [];
 
   useEffect(() => {
     if (!showCalendar) return;
@@ -85,8 +84,6 @@ export default function DashboardTab({ rows, session, date, selectDate, busy, ru
 
   function open(value) {
     clearError();
-    if (value === 'new') setCreditor('');
-    setHasVoucher(false);
     setDialog(value);
   }
 
@@ -117,7 +114,7 @@ export default function DashboardTab({ rows, session, date, selectDate, busy, ru
     run(async () => {
       await api('/api/debts/' + debt.id + '/pay-supplier', json('POST'));
       setDialog(null);
-      return { message: 'Pago registrado con tarjeta.' };
+      return { message: 'Pago registrado con tarjeta · ' + debt.creditor_name + ' · ' + money(debt.amount_cents) };
     });
   }
 
@@ -125,15 +122,13 @@ export default function DashboardTab({ rows, session, date, selectDate, busy, ru
     const total = items.reduce((sum, d) => sum + d.amount_cents, 0);
     return <section className="panel ledger" key={title}>
       <div className="summary">
-        <div><h2>{title}{date && <button className="reset-day" aria-label="Quitar filtro de fecha"
-          title="Quitar filtro de fecha" disabled={busy} onClick={() => filterDay('')}>×</button>}</h2>
+        <div><h2>{title}</h2>
           <p className="hint">{items.length} {items.length === 1 ? 'deuda' : 'deudas'}</p>
         </div>
         <strong className="amount">{money(total)}</strong>
       </div>
       {!items.length && <p className="empty">Sin pagos pendientes para esta fecha.</p>}
       {items.map(d => {
-        const delegated = !admin && d.assigned_role === 'admin';
         return <article key={d.id} className="daily-row">
           <div><strong>{d.creditor_name}</strong>
             {!date && d.due_date < today && <small className="overdue">Venció el {dateLabel(d.due_date)}</small>}
@@ -142,11 +137,7 @@ export default function DashboardTab({ rows, session, date, selectDate, busy, ru
               <FileTextIcon />Ver sustento</button>}
           </div>
           <strong className="num">{money(d.amount_cents)}</strong>
-          {delegated ? <span className="assigned">Asignada al gerente</span> :
-            <div className="pay-options">
-              <button className="btn btn-primary" disabled={busy} onClick={() => d.status === 'processing' ? pay(d) : open(d)}>
-                {d.status === 'processing' ? 'Verificar pago' : 'Pagar'}</button>
-            </div>}
+          <DebtPayment debt={d} session={session} busy={busy} open={open} pay={pay} />
         </article>;
       })}
     </section>;
@@ -181,26 +172,22 @@ export default function DashboardTab({ rows, session, date, selectDate, busy, ru
     <div className="ledger-layout">
       {showCalendar && <DueDateCalendar today={today} selected={date} month={month} days={days}
         onMonth={setReportMonth} onDay={filterDay} onClose={closeCalendar} error={calendarError} />}
-      <div className="stack">
+      {admin ? <div className="stack">
         {groups.map(([title, items]) => group(title, items))}
         {!groups.length && <p className="panel empty">Sin deudas pendientes.</p>}
-      </div>
+      </div> : <AssistantLedger rows={rows} session={session} date={date} clearDate={() => filterDay('')}
+        busy={busy} open={open} pay={pay} />}
     </div>
     {dialog === 'new' && !admin && <Modal title="Nueva deuda" busy={busy} errorText={error} onClose={() => open(null)}>
-      {creditor === null && <button className="support-link" onClick={() => setCreditor('')}>Volver a la lista</button>}
-      {!session.creditors.length || creditor === null ? <CreditorForm busy={busy} run={run} onSaved={setCreditor} /> : null}
-      <form className="stack" hidden={!session.creditors.length || creditor === null} onSubmit={create}>
-        <label>Acreedor<select name="creditor_name" required value={creditor ?? ''} onChange={e => setCreditor(e.target.value)}>
-          <option value="" disabled>Selecciona un acreedor</option>
-          {session.creditors.map(c => <option key={c.name}>{c.name}</option>)}
-        </select></label>
-        <button type="button" className="support-link" onClick={() => setCreditor(null)}>+ Nuevo acreedor</button>
+      <form className="stack" onSubmit={create}>
+        <label>Nombre<input name="creditor_name" list="debt-creditors" required autoComplete="off"
+          placeholder="Nombre del acreedor o proveedor" /></label>
+        <datalist id="debt-creditors">
+          {session.creditors.map(c => <option key={c.name} value={c.name}>{c.category === 'supplier' ? 'Proveedor' : 'Servicio'}</option>)}
+        </datalist>
         <label>Monto en soles<input name="amount" inputMode="decimal" placeholder="10,00" required /></label>
         <label>Fecha de vencimiento<input type="date" name="due_date" defaultValue={date || today} required /></label>
-        <label>¿Quién paga?<select name="assigned_role" defaultValue="user">
-          <option value="user">Asistente</option><option value="admin">Gerente</option>
-        </select></label>
-        <label>Documento de sustento<input type="file" name="support" required />
+        <label>Documento de sustento (opcional)<input type="file" name="support" />
           <span className="hint">Cualquier formato, hasta 5 MB</span>
         </label>
         <button className="btn btn-primary" disabled={busy}>{busy ? 'Guardando…' : 'Guardar deuda'}</button>
@@ -210,13 +197,16 @@ export default function DashboardTab({ rows, session, date, selectDate, busy, ru
       subtitle={dialog.creditor_name + ' · ' + money(dialog.amount_cents)}
       busy={busy} errorText={error} onClose={() => open(null)} wide>
       <div className="stack">
+        {!admin && <div className="entry-info">
+          {dialog.description && <strong>{dialog.description}</strong>}
+          <span>Vencimiento · {dateLabel(dialog.due_date)}</span>
+          <span>Responsable · {dialog.assigned_role === 'admin' ? 'Gerente' : 'Asistente'}</span>
+        </div>}
         {!dialog.viewOnly && <form className="stack" onSubmit={voucher}>
-          <label>Voucher de pago<input name="voucher" type="file" onChange={e => setHasVoucher(!!e.target.files.length)} accept="image/jpeg,image/png,application/pdf" required />
+          <label>Voucher de pago<input name="voucher" type="file" accept="image/jpeg,image/png,application/pdf" required />
             <span className="hint">JPG, PNG o PDF de hasta 5 MB</span></label>
           <button className="btn btn-primary" disabled={busy}>{busy ? 'Guardando…' : 'Registrar pago con voucher'}</button>
         </form>}
-        {!dialog.viewOnly && dialog.category === 'supplier' && session.hasCard &&
-          <button className="btn" disabled={busy || hasVoucher} onClick={() => pay(dialog)}>Registrar con tarjeta sin voucher</button>}
         <Support debt={dialog} />
       </div>
     </Modal>}

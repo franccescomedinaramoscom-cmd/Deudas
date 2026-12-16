@@ -19,6 +19,17 @@ function Svg({ size = 16, children, className = '' }) {
   );
 }
 
+export function ClockIcon({ size = 14 }) {
+  return <Svg size={size}>
+    <circle cx="12" cy="12" r="9" />
+    <path d="M12 7v5l3 2" />
+  </Svg>;
+}
+
+export function ChevronRightIcon({ size = 18 }) {
+  return <Svg size={size}><path d="m9 6 6 6-6 6" /></Svg>;
+}
+
 export function AlertCircleIcon({ size = 16, className = '' }) {
   return (
     <Svg size={size} className={className}>

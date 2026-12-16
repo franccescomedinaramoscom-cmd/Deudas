@@ -40,19 +40,19 @@ export async function getCard(db) {
   const card = await readCard(db);
   if (!card) return null;
   const { brand, last4, gateway_mode } = card;
-  return { brand, last4, gateway_mode, ...(card.holder && { holder: card.holder, bank: card.bank, expiry: card.expiry }) };
+  return { brand, last4, gateway_mode, ...(card.holder !== undefined && { holder: card.holder, bank: card.bank, expiry: card.expiry }) };
 }
 
-export async function saveCard(db, env = process.env, body = {}, today = dayInLima()) {
+export async function saveCard(db, env = process.env, body = {}) {
   const existing = 'Gerencia ya configuró la tarjeta.';
   const previous = await readCard(db);
   const mode = resolvePaymentMode(env);
   if (previous && (mode !== 'simulated' || previous.gateway_mode !== mode)) {
     fail(409, existing);
   }
-  let card = { brand: 'Visa', last4: '4242', gateway_mode: mode };
+  let card;
   if (mode === 'simulated') {
-    card = { ...card, ...cardDisplay(body, today) };
+    card = { gateway_mode: mode, ...cardDisplay(body) };
     if (previous) {
       const updated = await db.query(
         "UPDATE settings SET value=$1, updated_at=$2 WHERE key='final_card' AND value=$3",
@@ -155,7 +155,8 @@ export async function paySupplierDebt(db, env = process.env, id, { today = dayIn
   const result = await db.query(
     `UPDATE debts SET status='paid', payment_method='card', payment_ref=$1, payment_receipt=$2,
        paid_at=$3, effective_paid_date=$4
-     WHERE id=$5 AND portfolio='final' AND status=$6 AND COALESCE(attempt_id,'')=$7`,
+     WHERE id=$5 AND portfolio='final' AND status=$6 AND COALESCE(attempt_id,'')=$7
+       AND EXISTS (SELECT 1 FROM creditors WHERE id=debts.creditor_id AND category='supplier')`,
     [payment_ref, JSON.stringify(receipt), receipt.paid_at, created ? dayInLima(paidAt) : today,
       id, intent ? 'processing' : 'pending', intent?.id || '']
   );

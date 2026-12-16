@@ -1,8 +1,8 @@
 import express from 'express';
 import multer from 'multer';
 import { createHmac, timingSafeEqual, randomBytes } from 'node:crypto';
-import { dayInLima, validDate, validMonth, error, pending, createDebt, recordVoucher,
-  chart, chartDetail, calendar, addSupplier, setDestination, managerEmail, saveEmail } from './domain.js';
+import { dayInLima, validDate, validMonth, monthsEnding, error, pending, createDebt, recordVoucher,
+  chart, chartDetail, calendar, addSupplier, setSupplierStatus, setDestination, managerEmail, saveEmail } from './domain.js';
 import { getCard, saveCard, resolvePaymentMode, paySupplierDebt } from './payment.js';
 import { exportPaidReport, mailConfigured } from './report.js';
 import { notifyDue, pushService, windowsRole } from './push.js';
@@ -175,7 +175,7 @@ export function createApp(
     res.json({
       email: req.role === 'admin' ? adminEmail || email : assistantEmail,
       role: req.role, today: clock(), paymentMode: resolvePaymentMode(env),
-      hasCard: !!card, hasEmail: !!email, mailReady: mailConfigured(env),
+      hasCard: card?.gateway_mode === resolvePaymentMode(env), hasEmail: !!email, mailReady: mailConfigured(env),
       creditors: suppliers.rows.map(row => ({
         name: row.name, category: row.category,
         ...(req.role === 'admin' && row.card_details && { card: JSON.parse(row.card_details) })
@@ -188,16 +188,20 @@ export function createApp(
     res.json(await saveEmail(db, req.body?.email));
   });
   app.post('/api/card', adminOnly, async (req, res) => {
-    res.status(201).json(await saveCard(db, env, req.body || {}, clock()));
+    res.status(201).json(await saveCard(db, env, req.body || {}));
   });
   app.post('/api/creditors', assistantOnly, async (req, res) => {
     res.status(201).json(await addSupplier(db, req.body || {}));
+  });
+  app.put('/api/creditors/supplier', adminOnly, async (req, res) => {
+    if (resolvePaymentMode(env) !== 'simulated') throw error('Configura el destino del proveedor en Stripe.', 409);
+    res.json(await setSupplierStatus(db, req.body || {}));
   });
   app.post('/api/creditors/destination', adminOnly, async (req, res) => {
     const sandbox = resolvePaymentMode(env) === 'sandbox';
     const dest = sandbox ? String(req.body?.stripe_destination || env.STRIPE_DESTINATION || '').trim() : '';
     if (sandbox && !/^acct_[a-zA-Z0-9]+$/.test(dest)) throw error('Indica la cuenta del proveedor.');
-    res.status(201).json(await setDestination(db, req.body || {}, dest, clock()));
+    res.status(201).json(await setDestination(db, req.body || {}, dest));
   });
 
   function assistantOnly(req, res, next) {
@@ -260,9 +264,11 @@ export function createApp(
   });
   app.get('/api/chart/:month', adminOnly, async (req, res) => {
     const { month } = req.params;
-    const { date } = req.query;
+    const { date, from, status = 'pending' } = req.query;
     if (!validMonth(month) || (date !== undefined && (!validDate(date) || !date.startsWith(month)))) throw error('Periodo inválido.');
-    res.json(await chartDetail(db, month, date));
+    if (from !== undefined && (date || !monthsEnding(month).includes(from))) throw error('Rango inválido.');
+    if (!['paid', 'pending'].includes(status)) throw error('Estado inválido.');
+    res.json(await chartDetail(db, month, date, status, from));
   });
 
   function setWindowsRole(role) {

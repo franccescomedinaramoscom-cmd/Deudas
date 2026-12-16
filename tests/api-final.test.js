@@ -58,14 +58,37 @@ async function setup(t, push, clock = () => today) {
   return { guest, admin, assistant, vouchers, messages };
 }
 
+test('Alta sin sustento, nuevo acreedor y voucher obligatorio para el pago manual', async t => {
+  const { assistant, vouchers } = await setup(t);
+  const body = { creditor_name: 'Agua', amount: '12,50', due_date: today };
+  await assistant('POST', '/debts', 400, { ...body, amount: '0' });
+  assert.equal((await assistant('GET', '/session')).creditors.length, 0);
+  const created = await assistant('POST', '/debts', 201, body);
+  assert.equal(created.invoice_name, null);
+  assert.equal(created.assigned_role, 'user');
+  assert.equal(vouchers.size, 0);
+  const path = '/debts/' + created.id;
+  await assistant('GET', path + '/support', 404);
+  await assistant('POST', path + '/manual', 400, new FormData());
+  assert.equal((await assistant('GET', '/debts'))[0].status, 'pending');
+  const form = new FormData();
+  form.set('voucher', new Blob(['%PDF-1.4\n%%EOF']), 'abono.pdf');
+  await assistant('POST', path + '/manual', 200, form);
+  assert.deepEqual(await assistant('GET', '/debts'), []);
+  const next = await assistant('POST', '/debts', 201, debt(' agua ', 20));
+  assert.equal(next.creditor_name, 'Agua');
+  assert.equal((await assistant('GET', '/session')).creditors.length, 1);
+  assert.equal(await assistant('GET', '/debts/' + next.id + '/support'), 'mi sustento');
+});
+
 test('La vista inicial incluye todo el mes y las vencidas, respetando al responsable de pago', async t => {
   const { admin, assistant, guest } = await setup(t);
   await guest('GET', '/debts', 401);
   await admin('POST', '/debts', 403, debt('Agua', 20));
   await admin('POST','/creditors',403,{name:'Agua'});
-  await assistant('POST','/debts',400,debt('Sin configurar',20));
+  await assistant('POST','/debts',400,debt('   ',20));
   for (const name of ['Agua','Luz','Vladimir','SUNAT','BCP','Gas','Enero']) await assistant('POST','/creditors',201,{name});
-  await assistant('POST','/debts',400,{creditor_name:'Agua',amount:20,due_date:today});
+  await assistant('POST','/debts',400,{creditor_name:'Agua',amount:20});
   await assistant('POST','/debts',201,debt('Vladimir',50,'2026-11-30'));
   const own = await assistant('POST','/debts',201,debt('SUNAT','10,50'));
   const assigned = await assistant('POST','/debts',201,debt('BCP',10,today,'admin'));
@@ -138,7 +161,9 @@ test('Las vencidas conservan su responsable hasta que se paga la deuda', async t
 test('Las tarjetas simuladas muestran solo los datos de presentación en Gerencia', async t => {
   const { admin, assistant } = await setup(t);
   const data = { holder:'Ana Vega', bank:'BCP', brand:'Visa', last4:'1234', expiry:'12/29' };
-  await admin('POST','/card',400,{...data,expiry:'13/29'});
+  const partial = await admin('POST','/card',201,{bank:'1',last4:'123456',expiry:'13/29'});
+  assert.equal(partial.last4, '3456');
+  assert.equal((await admin('GET','/session')).card.expiry, '13/29');
   await admin('POST','/card',201,{...data,cvv:'omitido',number:'omitido'});
   await assistant('POST','/creditors',201,{name:'Servicio'});
   const destination = {...data,holder:'Luis Vega',brand:'Mastercard',last4:'5678'};
@@ -155,10 +180,11 @@ test('Las tarjetas simuladas muestran solo los datos de presentación en Gerenci
 test('Tarjeta por acreedor y pago directo exclusivo del responsable', async t => {
   const { admin, assistant } = await setup(t);
   await assistant('POST', '/card', 403);
-  await admin('POST', '/card', 400);
+  const emptyCard = await admin('POST', '/card', 201);
+  assert.equal(emptyCard.last4, '');
   const creditor = { name:'BCP', method:'card', holder:'María Prado',bank:'BCP',expiry:'11/33',brand:'Visa',last4:'1234' };
-  await admin('POST','/card',400,{...creditor,holder:'123abc'});
-  await admin('POST','/card',400,{...creditor,expiry:'11/26'});
+  await admin('POST','/card',201,{...creditor,holder:'123abc'});
+  await admin('POST','/card',201,{...creditor,expiry:'11/26'});
   await admin('POST','/card',201,creditor);
   await admin('POST','/card',201,{...creditor,last4:'7890'});
   assert.equal((await admin('GET','/session')).card.last4, '7890');
@@ -181,6 +207,28 @@ test('Tarjeta por acreedor y pago directo exclusivo del responsable', async t =>
   for (const path of ['/card','/creditors/final:bcp','/debts/'+first.id]) {
     for (const method of ['PUT','PATCH','DELETE']) await admin(method,path,404);
   }
+});
+
+test('El gerente habilita el pago directo de deudas existentes y futuras con una sola tarjeta', async t => {
+  const { admin, assistant } = await setup(t);
+  const body = { creditor_name:'Proveedor A', amount:'25', due_date:today };
+  const first = await assistant('POST', '/debts', 201, body);
+  const path = '/creditors/supplier';
+  const mark = { name:body.creditor_name, supplier:true };
+  const pay = '/debts/' + first.id + '/pay-supplier';
+  await assistant('PUT', path, 403, mark);
+  await assistant('POST', pay, 404);
+  await admin('PUT', path, 200, mark);
+  await assistant('POST', pay, 409);
+  await admin('POST','/card',201,{holder:'Ana Vega',bank:'BCP',brand:'Visa',last4:'4242',expiry:'12/33'});
+  assert.equal((await assistant('GET','/debts'))[0].category, 'supplier');
+  assert.equal((await assistant('POST', pay)).status, 'paid');
+  await assistant('POST', pay, 409);
+  const next = await assistant('POST', '/debts', 201, body);
+  assert.equal(next.category, 'supplier');
+  await admin('PUT', path, 200, { ...mark, supplier:false });
+  await assistant('POST', '/debts/' + next.id + '/pay-supplier', 404);
+  assert.equal((await assistant('GET','/debts'))[0].category, 'service');
 });
 
 test('Un voucher cierra la deuda. Ambos roles exportan el PDF solo al gerente y él consulta el gráfico', async t => {
@@ -224,6 +272,15 @@ test('Un voucher cierra la deuda. Ambos roles exportan el PDF solo al gerente y 
     ]
   }]);
   assert.deepEqual(await admin('GET', '/chart/2026-12'), []);
+  const paidPath = '/chart/2026-11?status=paid';
+  await assistant('GET', paidPath, 403);
+  const [paidDay] = await admin('GET', paidPath + '&date=2026-11-30');
+  assert.deepEqual(names(paidDay.debts), ['Vladimir']);
+  assert.equal(paidDay.debts[0].effective_paid_date, today);
+  assert.deepEqual(await admin('GET', paidPath + '&date=2026-11-15'), []);
+  assert.deepEqual(await admin('GET', '/chart/2026-12?from=2026-01&status=paid'), [paidDay]);
+  await admin('GET', '/chart/2026-12?from=2025-12', 400);
+  await admin('GET', '/chart/2026-12?status=other', 400);
   await admin('GET', '/chart/2025-13', 400);
   assert.deepEqual(await admin('GET', '/chart/2027-01'), []);
   assert.equal((await admin('GET','/chart?year=2025'))[0].month,'2025-01');
